@@ -36,7 +36,7 @@ enum class AccessType(
     val description: String
 ) {
     @SerialName("pedestre")
-    PEDESTRE("pedestre", "🚶", "Apenas Pedestre", "Pedestre", "Acesso somente a pé (escadaria, viela ou calçadão)"),
+    PEDESTRE("pedestre", "🚶", "Pedestre", "Pedestre", "Acesso somente a pé (escadaria, viela ou calçadão)"),
 
     @SerialName("moto")
     MOTO("moto", "🏍️", "Moto", "Moto", "Passagem liberada para motocicletas"),

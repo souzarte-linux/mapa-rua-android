@@ -9,9 +9,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -38,15 +41,24 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -117,28 +129,71 @@ fun ResidenceFormScreen(
     var keepBatchPosition by remember { mutableStateOf(true) }
     var batchAdded by remember { mutableStateOf<List<Residence>>(emptyList()) }
     var batchFlash by remember { mutableStateOf<String?>(null) }
+    var showPositionModal by remember { mutableStateOf(false) }
+    var modalSelectedPosition by remember { mutableStateOf<PositionType?>(null) }
+    var modalKeepPosition by remember { mutableStateOf(true) }
 
     val positionOptions = remember(street.roadType) { getPositionOptions(street.roadType) }
+    val scrollState = rememberScrollState()
+    val batchNumberFocusRequester = remember { FocusRequester() }
+    val completeNumberFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    var modeSwitcherBottomPx by remember { mutableIntStateOf(0) }
 
-    fun submitBatch() {
+    LaunchedEffect(isBatchTab, isEditing) {
+        if (isBatchTab && !isEditing) {
+            batchNumberFocusRequester.requestFocus()
+        } else {
+            completeNumberFocusRequester.requestFocus()
+        }
+        keyboardController?.show()
+    }
+
+    LaunchedEffect(isImeVisible, isBatchTab) {
+        if (isImeVisible && isBatchTab && !isEditing && modeSwitcherBottomPx > 0) {
+            scrollState.animateScrollTo(modeSwitcherBottomPx)
+        }
+    }
+
+    fun saveBatchWithPosition(chosenPosition: PositionType?) {
         val trimmed = batchNumber.trim()
         if (trimmed.isEmpty()) return
         val created = onQuickBatchSave(
             trimmed,
-            batchPosition,
+            chosenPosition,
             batchCharacteristic.trim().ifEmpty { null }
         )
         batchAdded = listOf(created) + batchAdded
         batchNumber = ""
         batchCharacteristic = ""
-        if (!keepBatchPosition) batchPosition = null
+        batchPosition = if (keepBatchPosition) chosenPosition else null
         batchFlash = "Nº ${created.number} salvo!"
+        batchNumberFocusRequester.requestFocus()
+        keyboardController?.show()
+    }
+
+    fun submitBatch() {
+        val trimmed = batchNumber.trim()
+        if (trimmed.isEmpty()) {
+            batchNumberFocusRequester.requestFocus()
+            keyboardController?.show()
+            return
+        }
+        if (batchPosition == null) {
+            modalSelectedPosition = null
+            modalKeepPosition = keepBatchPosition
+            showPositionModal = true
+            return
+        }
+        saveBatchWithPosition(batchPosition)
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -180,6 +235,10 @@ fun ResidenceFormScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        val spacingPx = with(density) { 14.dp.roundToPx() }
+                        modeSwitcherBottomPx = (coords.positionInParent().y + coords.size.height + spacingPx).toInt()
+                    }
                     .clip(RoundedCornerShape(16.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
@@ -293,7 +352,9 @@ fun ResidenceFormScreen(
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { submitBatch() }),
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(batchNumberFocusRequester)
                         )
 
                         Button(
@@ -454,7 +515,9 @@ fun ResidenceFormScreen(
                         placeholder = { Text("Ex.: 120, 120-B, S/N") },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(completeNumberFocusRequester)
                     )
 
                     Text(
@@ -709,6 +772,114 @@ fun ResidenceFormScreen(
         }
 
         Spacer(Modifier.height(16.dp))
+    }
+
+    if (showPositionModal) {
+        AlertDialog(
+            onDismissRequest = {
+                showPositionModal = false
+                batchNumberFocusRequester.requestFocus()
+                keyboardController?.show()
+            },
+            title = {
+                Text(
+                    text = "Posição da residência",
+                    fontWeight = FontWeight.ExtraBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Escolha a posição na rua para o nº ${batchNumber.trim()}:",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        positionOptions.forEach { opt ->
+                            val selected = modalSelectedPosition == opt.value
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (selected) Amber400
+                                        else MaterialTheme.colorScheme.surfaceVariant
+                                    )
+                                    .border(
+                                        if (selected) 2.dp else 1.dp,
+                                        if (selected) Slate950 else MaterialTheme.colorScheme.outline,
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable { modalSelectedPosition = opt.value },
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                PositionArrowIcon(
+                                    opt.value,
+                                    if (selected) Slate950 else MaterialTheme.colorScheme.onSurface,
+                                    14
+                                )
+                                Text(
+                                    text = " ${opt.label}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) Slate950 else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { modalKeepPosition = !modalKeepPosition }
+                    ) {
+                        Checkbox(
+                            checked = modalKeepPosition,
+                            onCheckedChange = { modalKeepPosition = it }
+                        )
+                        Text(
+                            text = "Manter posição selecionada para os próximos",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val chosen = modalSelectedPosition ?: return@Button
+                        keepBatchPosition = modalKeepPosition
+                        showPositionModal = false
+                        saveBatchWithPosition(chosen)
+                    },
+                    enabled = modalSelectedPosition != null,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Amber500,
+                        contentColor = Slate950
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Confirmar", fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showPositionModal = false
+                        batchNumberFocusRequester.requestFocus()
+                        keyboardController?.show()
+                    }
+                ) {
+                    Text("Cancelar", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }
 
