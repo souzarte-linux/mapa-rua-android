@@ -471,7 +471,7 @@ fun StreetDetailScreen(
                             } else {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.Start),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     street.accessTypes.forEach { type ->
