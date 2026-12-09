@@ -83,6 +83,7 @@ class StreetDetailReorderTest {
     fun editMode_dragSixDotsHandle_reordersAcrossVaryingHeightsAndPersists() {
         var streetState by mutableStateOf(sampleStreet())
         var committedOrder: List<String>? = null
+        var resultingSortOrder: ResidenceSortOrder? = null
 
         composeRule.setContent {
             MapaDeRuasTheme(darkTheme = false) {
@@ -99,7 +100,8 @@ class StreetDetailReorderTest {
                     onBatchAddResidences = {},
                     onEditResidence = {},
                     onDeleteResidence = {},
-                    initialSortOrder = ResidenceSortOrder.BAIXO_PARA_CIMA,
+                    initialSortOrder = ResidenceSortOrder.CRESCENTE,
+                    onSortOrderChange = { resultingSortOrder = it },
                     onReorderResidences = { orderedIds ->
                         committedOrder = orderedIds
                         val indexById = orderedIds.withIndex().associate { (i, id) -> id to i }
@@ -137,6 +139,7 @@ class StreetDetailReorderTest {
         composeRule.waitForIdle()
         val committed = committedOrder
         assertNotNull("onReorderResidences should be called after 6-dot drag", committed)
+        assertEquals("Dragging from numeric order should switch to manual order", ResidenceSortOrder.MANUAL, resultingSortOrder)
         assertTrue(
             "Expected r1 to move past r2, got $committed",
             committed!!.indexOf("r1") > committed.indexOf("r2")

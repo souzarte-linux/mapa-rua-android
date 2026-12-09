@@ -138,7 +138,8 @@ enum class ResidenceSortOrder(val label: String, val shortLabel: String) {
     CRESCENTE("Crescente (1 → 9)", "1 → 9"),
     DECRESCENTE("Decrescente (9 → 1)", "9 → 1"),
     BAIXO_PARA_CIMA("De baixo pra cima", "Baixo → Cima"),
-    CIMA_PARA_BAIXO("De cima para baixo", "Cima → Baixo")
+    CIMA_PARA_BAIXO("De cima para baixo", "Cima → Baixo"),
+    MANUAL("Ordem manual", "Manual")
 }
 
 @Serializable

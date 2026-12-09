@@ -25,7 +25,7 @@ class ResidenceSortTest {
     )
 
     @Test
-    fun sortResidences_supportsAllFourModes() {
+    fun sortResidences_supportsAllFiveModes() {
         val registered = listOf(
             res("r1", "99", "2026-01-01T10:00:00Z", position = PositionType.BAIXA),
             res("r2", "25", "2026-01-01T10:01:00Z", position = PositionType.BAIXA),
@@ -47,6 +47,10 @@ class ResidenceSortTest {
         assertEquals(
             listOf("125", "25", "99"),
             sortResidences(registered, ResidenceSortOrder.CIMA_PARA_BAIXO).map { it.number }
+        )
+        assertEquals(
+            listOf("99", "25", "125"),
+            sortResidences(registered, ResidenceSortOrder.MANUAL).map { it.number }
         )
     }
 
@@ -73,7 +77,7 @@ class ResidenceSortTest {
     }
 
     @Test
-    fun sortResidences_respectsManualDisplayOrderAcrossPositions() {
+    fun directionalOrdersUseStreetPositionAndManualOrderIsIndependent() {
         val reordered = listOf(
             res("r1", "99", "2026-01-01T10:00:00Z", displayOrder = 1, position = PositionType.BAIXA),
             res("r2", "100", "2026-01-01T10:01:00Z", displayOrder = 0, position = PositionType.ALTA),
@@ -81,12 +85,16 @@ class ResidenceSortTest {
         )
 
         assertEquals(
-            listOf("100", "99", "50"),
+            listOf("99", "50", "100"),
             sortResidences(reordered, ResidenceSortOrder.BAIXO_PARA_CIMA).map { it.number }
         )
         assertEquals(
-            listOf("50", "99", "100"),
+            listOf("100", "50", "99"),
             sortResidences(reordered, ResidenceSortOrder.CIMA_PARA_BAIXO).map { it.number }
+        )
+        assertEquals(
+            listOf("100", "99", "50"),
+            sortResidences(reordered, ResidenceSortOrder.MANUAL).map { it.number }
         )
     }
 
