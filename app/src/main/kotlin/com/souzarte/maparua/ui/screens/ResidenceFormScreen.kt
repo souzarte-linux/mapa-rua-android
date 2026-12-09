@@ -130,6 +130,7 @@ fun ResidenceFormScreen(
     var batchAdded by remember { mutableStateOf<List<Residence>>(emptyList()) }
     var batchFlash by remember { mutableStateOf<String?>(null) }
     var showPositionModal by remember { mutableStateOf(false) }
+    var positionModalForBatch by remember { mutableStateOf(true) }
     var modalSelectedPosition by remember { mutableStateOf<PositionType?>(null) }
     var modalKeepPosition by remember { mutableStateOf(true) }
 
@@ -182,12 +183,39 @@ fun ResidenceFormScreen(
             return
         }
         if (batchPosition == null) {
+            positionModalForBatch = true
             modalSelectedPosition = null
             modalKeepPosition = keepBatchPosition
             showPositionModal = true
             return
         }
         saveBatchWithPosition(batchPosition)
+    }
+
+    fun saveSingleWithPosition(chosenPosition: PositionType?) {
+        if (number.isBlank()) {
+            errorMessage = "Informe o número da residência."
+            completeNumberFocusRequester.requestFocus()
+            keyboardController?.show()
+            return
+        }
+        errorMessage = null
+        val cleanedUnits = if (hasAnomaly) {
+            anomalyUnits.filter { it.label.isNotBlank() || it.number.isNotBlank() }
+        } else emptyList()
+        onSaveSingle(
+            Residence(
+                id = initialResidence?.id ?: "",
+                number = number.trim(),
+                position = chosenPosition,
+                clientName = clientName.trim().ifEmpty { null },
+                clientPhone = clientPhone.trim().ifEmpty { null },
+                characteristic = characteristic.trim().ifEmpty { null },
+                reference = reference.trim().ifEmpty { null },
+                hasAnomaly = hasAnomaly,
+                anomalyUnits = cleanedUnits
+            )
+        )
     }
 
     Column(
@@ -736,25 +764,19 @@ fun ResidenceFormScreen(
                 onClick = {
                     if (number.isBlank()) {
                         errorMessage = "Informe o número da residência."
+                        completeNumberFocusRequester.requestFocus()
+                        keyboardController?.show()
                         return@Button
                     }
                     errorMessage = null
-                    val cleanedUnits = if (hasAnomaly) {
-                        anomalyUnits.filter { it.label.isNotBlank() || it.number.isNotBlank() }
-                    } else emptyList()
-                    onSaveSingle(
-                        Residence(
-                            id = initialResidence?.id ?: "",
-                            number = number.trim(),
-                            position = position,
-                            clientName = clientName.trim().ifEmpty { null },
-                            clientPhone = clientPhone.trim().ifEmpty { null },
-                            characteristic = characteristic.trim().ifEmpty { null },
-                            reference = reference.trim().ifEmpty { null },
-                            hasAnomaly = hasAnomaly,
-                            anomalyUnits = cleanedUnits
-                        )
-                    )
+                    if (position == null) {
+                        positionModalForBatch = false
+                        modalSelectedPosition = null
+                        modalKeepPosition = keepBatchPosition
+                        showPositionModal = true
+                        return@Button
+                    }
+                    saveSingleWithPosition(position)
                 },
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Amber500, contentColor = Slate950),
@@ -775,10 +797,15 @@ fun ResidenceFormScreen(
     }
 
     if (showPositionModal) {
+        val modalNumber = if (positionModalForBatch) batchNumber.trim() else number.trim()
         AlertDialog(
             onDismissRequest = {
                 showPositionModal = false
-                batchNumberFocusRequester.requestFocus()
+                if (positionModalForBatch) {
+                    batchNumberFocusRequester.requestFocus()
+                } else {
+                    completeNumberFocusRequester.requestFocus()
+                }
                 keyboardController?.show()
             },
             title = {
@@ -790,7 +817,7 @@ fun ResidenceFormScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "Escolha a posição na rua para o nº ${batchNumber.trim()}:",
+                        text = "Escolha a posição na rua para o nº $modalNumber:",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -856,7 +883,15 @@ fun ResidenceFormScreen(
                         val chosen = modalSelectedPosition ?: return@Button
                         keepBatchPosition = modalKeepPosition
                         showPositionModal = false
-                        saveBatchWithPosition(chosen)
+                        if (positionModalForBatch) {
+                            saveBatchWithPosition(chosen)
+                        } else {
+                            position = if (modalKeepPosition) chosen else null
+                            if (modalKeepPosition) {
+                                batchPosition = chosen
+                            }
+                            saveSingleWithPosition(chosen)
+                        }
                     },
                     enabled = modalSelectedPosition != null,
                     colors = ButtonDefaults.buttonColors(
@@ -872,7 +907,11 @@ fun ResidenceFormScreen(
                 TextButton(
                     onClick = {
                         showPositionModal = false
-                        batchNumberFocusRequester.requestFocus()
+                        if (positionModalForBatch) {
+                            batchNumberFocusRequester.requestFocus()
+                        } else {
+                            completeNumberFocusRequester.requestFocus()
+                        }
                         keyboardController?.show()
                     }
                 ) {
