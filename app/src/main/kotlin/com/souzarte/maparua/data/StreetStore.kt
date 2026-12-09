@@ -341,6 +341,10 @@ class StreetStore(private val context: Context) {
             val remote = supabase.fetchAllStreets().map { street ->
                 street.copy(residences = applyResidenceOrder(street.residences))
             }
+            if (_pendingOps.value.isNotEmpty()) {
+                resyncRequested = true
+                return@runCatching
+            }
             _streets.value = remote
             saveCachedStreets(remote)
             val ts = nowIso()

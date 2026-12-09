@@ -71,6 +71,24 @@ class ResidenceSortTest {
     }
 
     @Test
+    fun sortResidences_respectsManualDisplayOrderAcrossPositions() {
+        val reordered = listOf(
+            res("r1", "99", "2026-01-01T10:00:00Z", displayOrder = 1, position = PositionType.BAIXA),
+            res("r2", "100", "2026-01-01T10:01:00Z", displayOrder = 0, position = PositionType.ALTA),
+            res("r3", "50", "2026-01-01T10:02:00Z", displayOrder = 2, position = PositionType.MEIO)
+        )
+
+        assertEquals(
+            listOf("100", "99", "50"),
+            sortResidences(reordered, ResidenceSortOrder.BAIXO_PARA_CIMA).map { it.number }
+        )
+        assertEquals(
+            listOf("50", "99", "100"),
+            sortResidences(reordered, ResidenceSortOrder.CIMA_PARA_BAIXO).map { it.number }
+        )
+    }
+
+    @Test
     fun applyResidenceOrder_usesDisplayOrderThenCreatedAt() {
         val remote = listOf(
             res("r3", "125", "2026-01-01T10:02:00Z"),

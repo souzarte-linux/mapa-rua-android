@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +56,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -141,9 +144,15 @@ fun StreetDetailScreen(
     val sortedResidences = remember(street.residences, sortOrder) {
         sortResidences(street.residences, sortOrder)
     }
-    var displayedResidences by remember(sortedResidences) { mutableStateOf(sortedResidences) }
+    var displayedResidences by remember { mutableStateOf(sortedResidences) }
     var draggingId by remember { mutableStateOf<String?>(null) }
     var draggingOffsetY by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(sortedResidences, draggingId) {
+        if (draggingId == null) {
+            displayedResidences = sortedResidences
+        }
+    }
 
     val canReorder = (sortOrder == ResidenceSortOrder.BAIXO_PARA_CIMA ||
         sortOrder == ResidenceSortOrder.CIMA_PARA_BAIXO) &&
@@ -152,6 +161,88 @@ fun StreetDetailScreen(
     val latestDisplayed by rememberUpdatedState(displayedResidences)
     val latestSortOrder by rememberUpdatedState(sortOrder)
     val latestOnReorder by rememberUpdatedState(onReorderResidences)
+    val latestSorted by rememberUpdatedState(sortedResidences)
+
+    val handleDragStart: (String) -> Unit = { id ->
+        draggingId = id
+        draggingOffsetY = 0f
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+
+    val handleDragDelta: (String, Float) -> Unit = { id, dragY ->
+        draggingOffsetY += dragY
+        val layoutInfo = listState.layoutInfo
+        val draggedInfo = layoutInfo.visibleItemsInfo.find { it.key == id }
+        if (draggedInfo != null) {
+            val currentList = latestDisplayed
+            val fromIdx = currentList.indexOfFirst { it.id == id }
+            if (fromIdx != -1) {
+                val residenceIds = currentList.map { it.id }.toSet()
+                val draggedCenterY = draggedInfo.offset + draggingOffsetY + draggedInfo.size / 2f
+
+                val targetInfo = layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                    val keyStr = info.key as? String ?: return@firstOrNull false
+                    keyStr != id && keyStr in residenceIds && (
+                        (draggingOffsetY > 0f && info.index > draggedInfo.index &&
+                            draggedCenterY > info.offset + info.size / 2f) ||
+                        (draggingOffsetY < 0f && info.index < draggedInfo.index &&
+                            draggedCenterY < info.offset + info.size / 2f)
+                    )
+                }
+
+                if (targetInfo != null) {
+                    val toIdx = currentList.indexOfFirst { it.id == targetInfo.key }
+                    if (toIdx != -1 && toIdx != fromIdx) {
+                        val mutable = currentList.toMutableList()
+                        val moved = mutable.removeAt(fromIdx)
+                        mutable.add(toIdx, moved)
+                        displayedResidences = mutable
+                        val newDraggedOffset = if (toIdx > fromIdx) {
+                            targetInfo.offset + targetInfo.size - draggedInfo.size
+                        } else {
+                            targetInfo.offset
+                        }
+                        draggingOffsetY += (draggedInfo.offset - newDraggedOffset).toFloat()
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                } else {
+                    val draggedTop = draggedInfo.offset + draggingOffsetY
+                    val draggedBottom = draggedTop + draggedInfo.size
+                    val edgeThreshold = 120f
+                    val scrollAmount = when {
+                        draggedTop < layoutInfo.viewportStartOffset + edgeThreshold -> -24f
+                        draggedBottom > layoutInfo.viewportEndOffset - edgeThreshold -> 24f
+                        else -> 0f
+                    }
+                    if (scrollAmount != 0f) {
+                        scope.launch {
+                            val consumed = listState.scrollBy(scrollAmount)
+                            draggingOffsetY += consumed
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val handleDragEnd: () -> Unit = {
+        if (draggingId != null) {
+            val committed = if (latestSortOrder == ResidenceSortOrder.CIMA_PARA_BAIXO) {
+                latestDisplayed.map { it.id }.reversed()
+            } else {
+                latestDisplayed.map { it.id }
+            }
+            latestOnReorder(committed)
+            draggingId = null
+            draggingOffsetY = 0f
+        }
+    }
+
+    val handleDragCancel: () -> Unit = {
+        draggingId = null
+        draggingOffsetY = 0f
+        displayedResidences = latestSorted
+    }
 
     LazyColumn(
         state = listState,
@@ -794,61 +885,13 @@ fun StreetDetailScreen(
                             if (canReorder) {
                                 Modifier.pointerInput(res.id, canReorder) {
                                     detectDragGesturesAfterLongPress(
-                                        onDragStart = {
-                                            draggingId = res.id
-                                            draggingOffsetY = 0f
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        },
+                                        onDragStart = { handleDragStart(res.id) },
                                         onDrag = { change, dragAmount ->
                                             change.consume()
-                                            draggingOffsetY += dragAmount.y
-                                            val draggedInfo = listState.layoutInfo.visibleItemsInfo
-                                                .find { it.key == res.id } ?: return@detectDragGesturesAfterLongPress
-                                            val currentList = latestDisplayed
-                                            val fromIdx = currentList.indexOfFirst { it.id == res.id }
-                                            if (fromIdx == -1) return@detectDragGesturesAfterLongPress
-                                            val residenceIds = currentList.map { it.id }.toSet()
-                                            val draggedCenterY = draggedInfo.offset + draggingOffsetY + draggedInfo.size / 2f
-
-                                            val targetInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-                                                val keyStr = info.key as? String ?: return@firstOrNull false
-                                                keyStr != res.id && keyStr in residenceIds && (
-                                                    (draggingOffsetY > 0f && info.index > draggedInfo.index &&
-                                                        draggedCenterY > info.offset + info.size / 2f) ||
-                                                    (draggingOffsetY < 0f && info.index < draggedInfo.index &&
-                                                        draggedCenterY < info.offset + info.size / 2f)
-                                                )
-                                            }
-
-                                            if (targetInfo != null) {
-                                                val toIdx = currentList.indexOfFirst { it.id == targetInfo.key }
-                                                if (toIdx != -1 && toIdx != fromIdx) {
-                                                    val mutable = currentList.toMutableList()
-                                                    val moved = mutable.removeAt(fromIdx)
-                                                    mutable.add(toIdx, moved)
-                                                    displayedResidences = mutable
-                                                    draggingOffsetY += (draggedInfo.offset - targetInfo.offset).toFloat()
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                }
-                                            }
+                                            handleDragDelta(res.id, dragAmount.y)
                                         },
-                                        onDragEnd = {
-                                            if (draggingId != null) {
-                                                val committed = if (latestSortOrder == ResidenceSortOrder.CIMA_PARA_BAIXO) {
-                                                    latestDisplayed.map { it.id }.reversed()
-                                                } else {
-                                                    latestDisplayed.map { it.id }
-                                                }
-                                                latestOnReorder(committed)
-                                                draggingId = null
-                                                draggingOffsetY = 0f
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            draggingId = null
-                                            draggingOffsetY = 0f
-                                            displayedResidences = sortedResidences
-                                        }
+                                        onDragEnd = handleDragEnd,
+                                        onDragCancel = handleDragCancel
                                     )
                                 }
                             } else Modifier
@@ -869,12 +912,30 @@ fun StreetDetailScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 if (canReorder) {
-                                    Icon(
-                                        imageVector = Icons.Default.DragIndicator,
-                                        contentDescription = "Segure e arraste para reordenar",
-                                        tint = if (isDragging) Amber500 else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .pointerInput(res.id, canReorder) {
+                                                detectVerticalDragGestures(
+                                                    onDragStart = { handleDragStart(res.id) },
+                                                    onVerticalDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        handleDragDelta(res.id, dragAmount)
+                                                    },
+                                                    onDragEnd = handleDragEnd,
+                                                    onDragCancel = handleDragCancel
+                                                )
+                                            }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DragIndicator,
+                                            contentDescription = "Arraste para reordenar",
+                                            tint = if (isDragging) Amber500 else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
                                 }
                                 Text(
                                     text = "Nº ${res.number}",
