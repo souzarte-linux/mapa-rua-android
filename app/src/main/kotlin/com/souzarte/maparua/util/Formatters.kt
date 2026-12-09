@@ -267,10 +267,9 @@ fun findNearestResidences(street: Street, targetNum: String): NearestResidences 
  * Sorts a street's residences according to the selected [ResidenceSortOrder].
  *
  * - [ResidenceSortOrder.CRESCENTE] / [ResidenceSortOrder.DECRESCENTE]: numeric order by house number.
- * - [ResidenceSortOrder.BAIXO_PARA_CIMA] / [ResidenceSortOrder.CIMA_PARA_BAIXO]:
- *   if the street has any custom `displayOrder`, respects `applyResidenceOrder` (and its reverse)
- *   so manual drag-and-drop adjustments across any cards are preserved; otherwise groups by
- *   street position (`BAIXA` -> `MEIO` -> `ALTA` -> unpositioned) and registration sequence.
+ * - [ResidenceSortOrder.BAIXO_PARA_CIMA] / [ResidenceSortOrder.CIMA_PARA_BAIXO]: orders by
+ *   the mapped street section, beginning at the selected end of a slope or stairway.
+ * - [ResidenceSortOrder.MANUAL]: respects the persisted `displayOrder` from drag-and-drop.
  */
 fun sortResidences(
     residences: List<Residence>,
@@ -281,38 +280,34 @@ fun sortResidences(
     ResidenceSortOrder.DECRESCENTE ->
         residences.sortedWith { a, b -> compareHouseNumbers(a.number, b.number) }.reversed()
     ResidenceSortOrder.BAIXO_PARA_CIMA -> {
-        if (residences.any { it.displayOrder != null }) {
-            applyResidenceOrder(residences)
-        } else {
-            val rank = { pos: PositionType? ->
-                when (pos) {
-                    PositionType.BAIXA -> 0
-                    PositionType.MEIO -> 1
-                    PositionType.ALTA -> 2
-                    null -> 3
-                }
+        val rank = { pos: PositionType? ->
+            when (pos) {
+                PositionType.BAIXA -> 0
+                PositionType.MEIO -> 1
+                PositionType.ALTA -> 2
+                null -> 3
             }
-            residences.sortedWith(
-                compareBy<Residence> { rank(it.position) }
-                    .thenBy { it.createdAt }
-            )
         }
+        residences.sortedWith(
+            compareBy<Residence> { rank(it.position) }
+                .thenBy { it.createdAt }
+        )
     }
     ResidenceSortOrder.CIMA_PARA_BAIXO -> {
-        if (residences.any { it.displayOrder != null }) {
-            applyResidenceOrder(residences).reversed()
-        } else {
-            val rank = { pos: PositionType? ->
-                when (pos) {
-                    PositionType.ALTA -> 0
-                    PositionType.MEIO -> 1
-                    PositionType.BAIXA -> 2
-                    null -> 3
-                }
+        val rank = { pos: PositionType? ->
+            when (pos) {
+                PositionType.ALTA -> 0
+                PositionType.MEIO -> 1
+                PositionType.BAIXA -> 2
+                null -> 3
             }
-            residences.sortedBy { it.createdAt }.reversed().sortedBy { rank(it.position) }
         }
+        residences.sortedWith(
+            compareBy<Residence> { rank(it.position) }
+                .thenByDescending { it.createdAt }
+        )
     }
+    ResidenceSortOrder.MANUAL -> applyResidenceOrder(residences)
 }
 
 /**

@@ -7,6 +7,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -69,7 +71,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -122,7 +123,6 @@ import com.souzarte.maparua.util.formatAnomalySummary
 import com.souzarte.maparua.util.getEffectiveNumberRange
 import com.souzarte.maparua.util.getPositionLabel
 import com.souzarte.maparua.util.sortResidences
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -168,8 +168,8 @@ fun StreetDetailScreen(
     var lastPointerRootY by remember { mutableFloatStateOf(0f) }
 
     var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val handleBoundsInRoot = remember { mutableStateMapOf<String, Rect>() }
-    val cardBoundsInRoot = remember { mutableStateMapOf<String, Rect>() }
+    val handleCoordsInRoot = remember { mutableStateMapOf<String, LayoutCoordinates>() }
+    val cardCoordsInRoot = remember { mutableStateMapOf<String, LayoutCoordinates>() }
     val blockedBoundsInRoot = remember { mutableStateMapOf<String, Rect>() }
 
     LaunchedEffect(sortedResidences, draggingId) {
@@ -178,12 +178,11 @@ fun StreetDetailScreen(
         }
     }
 
-    val canReorder = (sortOrder == ResidenceSortOrder.BAIXO_PARA_CIMA ||
-        sortOrder == ResidenceSortOrder.CIMA_PARA_BAIXO) &&
-        displayedResidences.size > 1
+    val canReorder = displayedResidences.size > 1
 
     val latestSortOrder by rememberUpdatedState(sortOrder)
     val latestOnReorder by rememberUpdatedState(onReorderResidences)
+    val latestOnSortOrderChange by rememberUpdatedState(onSortOrderChange)
     val latestSorted by rememberUpdatedState(sortedResidences)
 
     val checkAndApplySwap: () -> Unit = {
@@ -259,12 +258,18 @@ fun StreetDetailScreen(
     val finishDrag: () -> Unit = {
         autoScrollVelocity = 0f
         if (draggingId != null) {
-            val committed = if (latestSortOrder == ResidenceSortOrder.CIMA_PARA_BAIXO) {
-                displayedResidences.map { it.id }.reversed()
+            val orderChanged = displayedResidences.map { it.id } != latestSorted.map { it.id }
+            if (orderChanged) {
+                val resultingSortOrder = ResidenceSortOrder.MANUAL
+                if (resultingSortOrder != latestSortOrder) {
+                    sortOrder = resultingSortOrder
+                    latestOnSortOrderChange(resultingSortOrder)
+                }
+                val committed = displayedResidences.map { it.id }
+                latestOnReorder(committed)
             } else {
-                displayedResidences.map { it.id }
+                displayedResidences = latestSorted
             }
-            latestOnReorder(committed)
             draggingId = null
             draggingOffsetY = 0f
         }
@@ -277,97 +282,10 @@ fun StreetDetailScreen(
         displayedResidences = latestSorted
     }
 
-    val toRootPos: (Offset) -> Offset = { localPos ->
-        val coords = containerCoords
-        if (coords != null && coords.isAttached) coords.localToRoot(localPos) else localPos
-    }
-
-    val handleHitPaddingPx = with(density) { 8.dp.toPx() }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
             .onGloballyPositioned { containerCoords = it }
-            .pointerInput(canReorder) {
-                if (!canReorder) return@pointerInput
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    val downRootPos = toRootPos(down.position)
-                    val visibleKeys = listState.layoutInfo.visibleItemsInfo
-                        .mapNotNull { it.key as? String }
-                        .toSet()
-
-                    val hitHandleId = handleBoundsInRoot.entries
-                        .firstOrNull { (id, rect) ->
-                            id in visibleKeys && rect.inflate(handleHitPaddingPx).contains(downRootPos)
-                        }?.key
-
-                    var dragStarted = false
-                    if (hitHandleId != null) {
-                        down.consume()
-                        dragStarted = true
-                        beginDrag(hitHandleId, downRootPos.y)
-                    } else {
-                        val hitCardId = cardBoundsInRoot.entries
-                            .firstOrNull { (id, rect) ->
-                                id in visibleKeys && rect.contains(downRootPos)
-                            }?.key
-                        val isBlocked = hitCardId != null && (
-                            blockedBoundsInRoot["phone_$hitCardId"]?.contains(downRootPos) == true ||
-                            blockedBoundsInRoot["actions_$hitCardId"]?.contains(downRootPos) == true
-                        )
-                        if (hitCardId != null && !isBlocked) {
-                            val deadline = System.currentTimeMillis() + viewConfiguration.longPressTimeoutMillis
-                            var cancelled = false
-                            var latestRootY = downRootPos.y
-                            while (!cancelled) {
-                                val remainingMs = deadline - System.currentTimeMillis()
-                                if (remainingMs <= 0L) {
-                                    dragStarted = true
-                                    beginDrag(hitCardId, latestRootY)
-                                    break
-                                }
-                                val event = withTimeoutOrNull(remainingMs) {
-                                    awaitPointerEvent(PointerEventPass.Initial)
-                                }
-                                if (event == null) {
-                                    dragStarted = true
-                                    beginDrag(hitCardId, latestRootY)
-                                    break
-                                }
-                                val change = event.changes.firstOrNull { it.id == down.id }
-                                if (change == null || !change.pressed) {
-                                    cancelled = true
-                                } else {
-                                    val rootPos = toRootPos(change.position)
-                                    latestRootY = rootPos.y
-                                    if ((rootPos - downRootPos).getDistance() > viewConfiguration.touchSlop) {
-                                        cancelled = true
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (dragStarted) {
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) {
-                                    change.consume()
-                                    finishDrag()
-                                    break
-                                }
-                                change.consume()
-                                updateDrag(toRootPos(change.position).y)
-                            }
-                        } catch (_: CancellationException) {
-                            cancelDrag()
-                        }
-                    }
-                }
-            }
     ) {
         LazyColumn(
             state = listState,
@@ -936,7 +854,7 @@ fun StreetDetailScreen(
             if (canReorder) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Segure e arraste os pontinhos ou o card para ajustar a sequência.",
+                    text = "Arraste os seis pontinhos ou segure o card para ajustar a sequência. Ao soltar, a lista muda para Ordem manual.",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -985,8 +903,8 @@ fun StreetDetailScreen(
             itemsIndexed(displayedResidences, key = { _, r -> r.id }) { _, res ->
                 DisposableEffect(res.id) {
                     onDispose {
-                        handleBoundsInRoot.remove(res.id)
-                        cardBoundsInRoot.remove(res.id)
+                        handleCoordsInRoot.remove(res.id)
+                        cardCoordsInRoot.remove(res.id)
                         blockedBoundsInRoot.remove("phone_${res.id}")
                         blockedBoundsInRoot.remove("actions_${res.id}")
                     }
@@ -1019,10 +937,55 @@ fun StreetDetailScreen(
                         }
                         .onGloballyPositioned { coords ->
                             if (draggingId == null && coords.isAttached) {
-                                cardBoundsInRoot[res.id] = coords.boundsInRoot()
+                                cardCoordsInRoot[res.id] = coords
                             }
                         }
                         .border(borderWidth, borderColor, RoundedCornerShape(18.dp))
+                        .then(
+                            if (canReorder) Modifier.pointerInput(res.id, canReorder) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val coords = cardCoordsInRoot[res.id]
+                                    val downRoot = if (coords != null && coords.isAttached) {
+                                        coords.localToRoot(down.position)
+                                    } else null
+                                    val blocked = downRoot != null && (
+                                        blockedBoundsInRoot["phone_${res.id}"]?.contains(downRoot) == true ||
+                                            blockedBoundsInRoot["actions_${res.id}"]?.contains(downRoot) == true
+                                        )
+                                    if (!blocked && downRoot != null) {
+                                        val longPress = awaitLongPressOrCancellation(down.id)
+                                        if (longPress != null) {
+                                            val startCoords = cardCoordsInRoot[res.id]
+                                            val startRoot = if (startCoords != null && startCoords.isAttached) {
+                                                startCoords.localToRoot(longPress.position)
+                                            } else null
+                                            if (startRoot != null) {
+                                                beginDrag(res.id, startRoot.y)
+                                                try {
+                                                    while (true) {
+                                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                        if (!change.pressed) {
+                                                            change.consume()
+                                                            finishDrag()
+                                                            break
+                                                        }
+                                                        change.consume()
+                                                        val currentCoords = cardCoordsInRoot[res.id]
+                                                        if (currentCoords != null && currentCoords.isAttached) {
+                                                            updateDrag(currentCoords.localToRoot(change.position).y)
+                                                        }
+                                                    }
+                                                } catch (_: kotlinx.coroutines.CancellationException) {
+                                                    cancelDrag()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else Modifier
+                        )
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
@@ -1046,9 +1009,30 @@ fun StreetDetailScreen(
                                             .clip(RoundedCornerShape(10.dp))
                                             .onGloballyPositioned { coords ->
                                                 if (draggingId == null && coords.isAttached) {
-                                                    handleBoundsInRoot[res.id] = coords.boundsInRoot()
+                                                    handleCoordsInRoot[res.id] = coords
                                                 }
                                             }
+                                            .then(
+                                                if (canReorder) Modifier.pointerInput(res.id, canReorder) {
+                                                    detectDragGestures(
+                                                        onDragStart = { localPos ->
+                                                            val coords = handleCoordsInRoot[res.id]
+                                                            if (coords != null && coords.isAttached) {
+                                                                beginDrag(res.id, coords.localToRoot(localPos).y)
+                                                            }
+                                                        },
+                                                        onDrag = { change, _ ->
+                                                            change.consume()
+                                                            val coords = handleCoordsInRoot[res.id]
+                                                            if (coords != null && coords.isAttached) {
+                                                                updateDrag(coords.localToRoot(change.position).y)
+                                                            }
+                                                        },
+                                                        onDragEnd = finishDrag,
+                                                        onDragCancel = cancelDrag
+                                                    )
+                                                } else Modifier
+                                            )
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.DragIndicator,
