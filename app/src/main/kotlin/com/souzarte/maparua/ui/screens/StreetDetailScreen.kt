@@ -5,8 +5,9 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -71,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
@@ -110,6 +112,7 @@ import com.souzarte.maparua.util.formatAnomalySummary
 import com.souzarte.maparua.util.getEffectiveNumberRange
 import com.souzarte.maparua.util.getPositionLabel
 import com.souzarte.maparua.util.sortResidences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -158,7 +161,6 @@ fun StreetDetailScreen(
         sortOrder == ResidenceSortOrder.CIMA_PARA_BAIXO) &&
         displayedResidences.size > 1
 
-    val latestDisplayed by rememberUpdatedState(displayedResidences)
     val latestSortOrder by rememberUpdatedState(sortOrder)
     val latestOnReorder by rememberUpdatedState(onReorderResidences)
     val latestSorted by rememberUpdatedState(sortedResidences)
@@ -174,7 +176,7 @@ fun StreetDetailScreen(
         val layoutInfo = listState.layoutInfo
         val draggedInfo = layoutInfo.visibleItemsInfo.find { it.key == id }
         if (draggedInfo != null) {
-            val currentList = latestDisplayed
+            val currentList = displayedResidences
             val fromIdx = currentList.indexOfFirst { it.id == id }
             if (fromIdx != -1) {
                 val residenceIds = currentList.map { it.id }.toSet()
@@ -228,9 +230,9 @@ fun StreetDetailScreen(
     val handleDragEnd: () -> Unit = {
         if (draggingId != null) {
             val committed = if (latestSortOrder == ResidenceSortOrder.CIMA_PARA_BAIXO) {
-                latestDisplayed.map { it.id }.reversed()
+                displayedResidences.map { it.id }.reversed()
             } else {
-                latestDisplayed.map { it.id }
+                displayedResidences.map { it.id }
             }
             latestOnReorder(committed)
             draggingId = null
@@ -246,6 +248,7 @@ fun StreetDetailScreen(
 
     LazyColumn(
         state = listState,
+        userScrollEnabled = draggingId == null,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -915,25 +918,39 @@ fun StreetDetailScreen(
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
                                             .pointerInput(res.id, canReorder) {
-                                                detectVerticalDragGestures(
-                                                    onDragStart = { handleDragStart(res.id) },
-                                                    onVerticalDrag = { change, dragAmount ->
-                                                        change.consume()
-                                                        handleDragDelta(res.id, dragAmount)
-                                                    },
-                                                    onDragEnd = handleDragEnd,
-                                                    onDragCancel = handleDragCancel
-                                                )
+                                                awaitEachGesture {
+                                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                                    down.consume()
+                                                    handleDragStart(res.id)
+                                                    try {
+                                                        while (true) {
+                                                            val event = awaitPointerEvent()
+                                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                            if (!change.pressed) {
+                                                                change.consume()
+                                                                handleDragEnd()
+                                                                break
+                                                            }
+                                                            val deltaY = change.positionChange().y
+                                                            if (deltaY != 0f) {
+                                                                change.consume()
+                                                                handleDragDelta(res.id, deltaY)
+                                                            }
+                                                        }
+                                                    } catch (_: CancellationException) {
+                                                        handleDragCancel()
+                                                    }
+                                                }
                                             }
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.DragIndicator,
                                             contentDescription = "Arraste para reordenar",
                                             tint = if (isDragging) Amber500 else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(22.dp)
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     }
                                 }
