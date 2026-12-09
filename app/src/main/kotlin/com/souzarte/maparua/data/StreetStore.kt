@@ -143,8 +143,8 @@ class StreetStore(private val context: Context) {
         // Realtime subscription for multi-phone live updates
         scope.launch {
             supabase.listenRealtimeChanges(scope) {
-                if (_currentUser.value != null && _isOnline.value && !_isSyncing.value) {
-                    scope.launch { pullFromSupabase() }
+                if (_currentUser.value != null && _isOnline.value) {
+                    scope.launch { syncWithSupabase() }
                 }
             }
         }

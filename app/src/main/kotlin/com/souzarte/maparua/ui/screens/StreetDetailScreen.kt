@@ -7,7 +7,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -57,9 +56,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,13 +69,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -105,8 +113,10 @@ import com.souzarte.maparua.ui.theme.Red600
 import com.souzarte.maparua.ui.theme.Red700
 import com.souzarte.maparua.ui.theme.Red950
 import com.souzarte.maparua.ui.theme.Slate950
+import com.souzarte.maparua.util.DragSlot
 import com.souzarte.maparua.util.buildTelUri
 import com.souzarte.maparua.util.buildWhatsAppUri
+import com.souzarte.maparua.util.computeDragSwap
 import com.souzarte.maparua.util.formatAccessSegmentCondition
 import com.souzarte.maparua.util.formatAnomalySummary
 import com.souzarte.maparua.util.getEffectiveNumberRange
@@ -114,6 +124,7 @@ import com.souzarte.maparua.util.getPositionLabel
 import com.souzarte.maparua.util.sortResidences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -131,14 +142,17 @@ fun StreetDetailScreen(
     onBatchAddResidences: () -> Unit,
     onEditResidence: (Residence) -> Unit,
     onDeleteResidence: (String) -> Unit,
-    onReorderResidences: (List<String>) -> Unit = {}
+    onReorderResidences: (List<String>) -> Unit = {},
+    initialSortOrder: ResidenceSortOrder = ResidenceSortOrder.CRESCENTE,
+    onSortOrderChange: (ResidenceSortOrder) -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    var sortOrder by remember { mutableStateOf(ResidenceSortOrder.CRESCENTE) }
+    var sortOrder by remember(street.id, initialSortOrder) { mutableStateOf(initialSortOrder) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var highlightedId by remember { mutableStateOf<String?>(null) }
     var confirmDeleteStreet by remember { mutableStateOf(false) }
@@ -150,6 +164,13 @@ fun StreetDetailScreen(
     var displayedResidences by remember { mutableStateOf(sortedResidences) }
     var draggingId by remember { mutableStateOf<String?>(null) }
     var draggingOffsetY by remember { mutableFloatStateOf(0f) }
+    var autoScrollVelocity by remember { mutableFloatStateOf(0f) }
+    var lastPointerRootY by remember { mutableFloatStateOf(0f) }
+
+    var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val handleBoundsInRoot = remember { mutableStateMapOf<String, Rect>() }
+    val cardBoundsInRoot = remember { mutableStateMapOf<String, Rect>() }
+    val blockedBoundsInRoot = remember { mutableStateMapOf<String, Rect>() }
 
     LaunchedEffect(sortedResidences, draggingId) {
         if (draggingId == null) {
@@ -165,69 +186,78 @@ fun StreetDetailScreen(
     val latestOnReorder by rememberUpdatedState(onReorderResidences)
     val latestSorted by rememberUpdatedState(sortedResidences)
 
-    val handleDragStart: (String) -> Unit = { id ->
-        draggingId = id
-        draggingOffsetY = 0f
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-    }
-
-    val handleDragDelta: (String, Float) -> Unit = { id, dragY ->
-        draggingOffsetY += dragY
-        val layoutInfo = listState.layoutInfo
-        val draggedInfo = layoutInfo.visibleItemsInfo.find { it.key == id }
-        if (draggedInfo != null) {
+    val checkAndApplySwap: () -> Unit = {
+        val id = draggingId
+        if (id != null) {
             val currentList = displayedResidences
-            val fromIdx = currentList.indexOfFirst { it.id == id }
-            if (fromIdx != -1) {
-                val residenceIds = currentList.map { it.id }.toSet()
-                val draggedCenterY = draggedInfo.offset + draggingOffsetY + draggedInfo.size / 2f
-
-                val targetInfo = layoutInfo.visibleItemsInfo.firstOrNull { info ->
-                    val keyStr = info.key as? String ?: return@firstOrNull false
-                    keyStr != id && keyStr in residenceIds && (
-                        (draggingOffsetY > 0f && info.index > draggedInfo.index &&
-                            draggedCenterY > info.offset + info.size / 2f) ||
-                        (draggingOffsetY < 0f && info.index < draggedInfo.index &&
-                            draggedCenterY < info.offset + info.size / 2f)
-                    )
-                }
-
-                if (targetInfo != null) {
-                    val toIdx = currentList.indexOfFirst { it.id == targetInfo.key }
-                    if (toIdx != -1 && toIdx != fromIdx) {
-                        val mutable = currentList.toMutableList()
-                        val moved = mutable.removeAt(fromIdx)
-                        mutable.add(toIdx, moved)
-                        displayedResidences = mutable
-                        val newDraggedOffset = if (toIdx > fromIdx) {
-                            targetInfo.offset + targetInfo.size - draggedInfo.size
-                        } else {
-                            targetInfo.offset
-                        }
-                        draggingOffsetY += (draggedInfo.offset - newDraggedOffset).toFloat()
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    }
-                } else {
-                    val draggedTop = draggedInfo.offset + draggingOffsetY
-                    val draggedBottom = draggedTop + draggedInfo.size
-                    val edgeThreshold = 120f
-                    val scrollAmount = when {
-                        draggedTop < layoutInfo.viewportStartOffset + edgeThreshold -> -24f
-                        draggedBottom > layoutInfo.viewportEndOffset - edgeThreshold -> 24f
-                        else -> 0f
-                    }
-                    if (scrollAmount != 0f) {
-                        scope.launch {
-                            val consumed = listState.scrollBy(scrollAmount)
-                            draggingOffsetY += consumed
-                        }
-                    }
-                }
+            val residenceIds = currentList.map { it.id }.toSet()
+            val visibleSlots = listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                val keyStr = info.key as? String ?: return@mapNotNull null
+                if (keyStr !in residenceIds) return@mapNotNull null
+                DragSlot(id = keyStr, listIndex = info.index, offset = info.offset, size = info.size)
+            }
+            val swap = computeDragSwap(
+                draggedId = id,
+                currentOrderIds = currentList.map { it.id },
+                visibleSlots = visibleSlots,
+                draggingOffsetY = draggingOffsetY
+            )
+            if (swap != null) {
+                val mutable = currentList.toMutableList()
+                val moved = mutable.removeAt(swap.fromIndex)
+                mutable.add(swap.toIndex, moved)
+                displayedResidences = mutable
+                draggingOffsetY += swap.offsetDelta
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             }
         }
     }
 
-    val handleDragEnd: () -> Unit = {
+    LaunchedEffect(draggingId) {
+        val activeId = draggingId ?: return@LaunchedEffect
+        while (isActive && draggingId == activeId) {
+            val velocity = autoScrollVelocity
+            if (velocity != 0f) {
+                val consumed = listState.scrollBy(velocity)
+                if (consumed != 0f) {
+                    draggingOffsetY += consumed
+                    checkAndApplySwap()
+                }
+            }
+            delay(16L)
+        }
+    }
+
+    val beginDrag: (String, Float) -> Unit = { id, startRootY ->
+        draggingId = id
+        draggingOffsetY = 0f
+        autoScrollVelocity = 0f
+        lastPointerRootY = startRootY
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+
+    val updateDrag: (Float) -> Unit = { currentRootY ->
+        val deltaY = currentRootY - lastPointerRootY
+        lastPointerRootY = currentRootY
+        draggingOffsetY += deltaY
+        checkAndApplySwap()
+
+        val coords = containerCoords
+        if (coords != null && coords.isAttached) {
+            val topInRoot = coords.boundsInRoot().top
+            val height = coords.size.height.toFloat()
+            val localY = currentRootY - topInRoot
+            val edgePx = with(density) { 64.dp.toPx() }
+            autoScrollVelocity = when {
+                localY < edgePx -> -18f
+                localY > height - edgePx -> 18f
+                else -> 0f
+            }
+        }
+    }
+
+    val finishDrag: () -> Unit = {
+        autoScrollVelocity = 0f
         if (draggingId != null) {
             val committed = if (latestSortOrder == ResidenceSortOrder.CIMA_PARA_BAIXO) {
                 displayedResidences.map { it.id }.reversed()
@@ -240,19 +270,112 @@ fun StreetDetailScreen(
         }
     }
 
-    val handleDragCancel: () -> Unit = {
+    val cancelDrag: () -> Unit = {
+        autoScrollVelocity = 0f
         draggingId = null
         draggingOffsetY = 0f
         displayedResidences = latestSorted
     }
 
-    LazyColumn(
-        state = listState,
-        userScrollEnabled = draggingId == null,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+    val toRootPos: (Offset) -> Offset = { localPos ->
+        val coords = containerCoords
+        if (coords != null && coords.isAttached) coords.localToRoot(localPos) else localPos
+    }
+
+    val handleHitPaddingPx = with(density) { 8.dp.toPx() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { containerCoords = it }
+            .pointerInput(canReorder) {
+                if (!canReorder) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val downRootPos = toRootPos(down.position)
+                    val visibleKeys = listState.layoutInfo.visibleItemsInfo
+                        .mapNotNull { it.key as? String }
+                        .toSet()
+
+                    val hitHandleId = handleBoundsInRoot.entries
+                        .firstOrNull { (id, rect) ->
+                            id in visibleKeys && rect.inflate(handleHitPaddingPx).contains(downRootPos)
+                        }?.key
+
+                    var dragStarted = false
+                    if (hitHandleId != null) {
+                        down.consume()
+                        dragStarted = true
+                        beginDrag(hitHandleId, downRootPos.y)
+                    } else {
+                        val hitCardId = cardBoundsInRoot.entries
+                            .firstOrNull { (id, rect) ->
+                                id in visibleKeys && rect.contains(downRootPos)
+                            }?.key
+                        val isBlocked = hitCardId != null && (
+                            blockedBoundsInRoot["phone_$hitCardId"]?.contains(downRootPos) == true ||
+                            blockedBoundsInRoot["actions_$hitCardId"]?.contains(downRootPos) == true
+                        )
+                        if (hitCardId != null && !isBlocked) {
+                            val deadline = System.currentTimeMillis() + viewConfiguration.longPressTimeoutMillis
+                            var cancelled = false
+                            var latestRootY = downRootPos.y
+                            while (!cancelled) {
+                                val remainingMs = deadline - System.currentTimeMillis()
+                                if (remainingMs <= 0L) {
+                                    dragStarted = true
+                                    beginDrag(hitCardId, latestRootY)
+                                    break
+                                }
+                                val event = withTimeoutOrNull(remainingMs) {
+                                    awaitPointerEvent(PointerEventPass.Initial)
+                                }
+                                if (event == null) {
+                                    dragStarted = true
+                                    beginDrag(hitCardId, latestRootY)
+                                    break
+                                }
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null || !change.pressed) {
+                                    cancelled = true
+                                } else {
+                                    val rootPos = toRootPos(change.position)
+                                    latestRootY = rootPos.y
+                                    if ((rootPos - downRootPos).getDistance() > viewConfiguration.touchSlop) {
+                                        cancelled = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (dragStarted) {
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    finishDrag()
+                                    break
+                                }
+                                change.consume()
+                                updateDrag(toRootPos(change.position).y)
+                            }
+                        } catch (_: CancellationException) {
+                            cancelDrag()
+                        }
+                    }
+                }
+            }
     ) {
+        LazyColumn(
+            state = listState,
+            userScrollEnabled = draggingId == null,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
         // Top Action Row
         item(key = "top_actions") {
             Row(
@@ -648,14 +771,14 @@ fun StreetDetailScreen(
                         )
                     }
 
-                    if (sortedResidences.isNotEmpty()) {
+                    if (displayedResidences.isNotEmpty()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            sortedResidences.forEachIndexed { idx, res ->
+                            displayedResidences.forEachIndexed { idx, res ->
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(10.dp))
@@ -801,6 +924,7 @@ fun StreetDetailScreen(
                                     } else null,
                                     onClick = {
                                         sortOrder = option
+                                        onSortOrderChange(option)
                                         sortMenuExpanded = false
                                     }
                                 )
@@ -859,6 +983,14 @@ fun StreetDetailScreen(
             }
         } else {
             itemsIndexed(displayedResidences, key = { _, r -> r.id }) { _, res ->
+                DisposableEffect(res.id) {
+                    onDispose {
+                        handleBoundsInRoot.remove(res.id)
+                        cardBoundsInRoot.remove(res.id)
+                        blockedBoundsInRoot.remove("phone_${res.id}")
+                        blockedBoundsInRoot.remove("actions_${res.id}")
+                    }
+                }
                 val isDragging = draggingId == res.id
                 val isHighlighted = highlightedId == res.id
                 val anomalySummary = formatAnomalySummary(res)
@@ -876,6 +1008,7 @@ fun StreetDetailScreen(
                     shadowElevation = if (isDragging) 8.dp else 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .testTag("residence_card_${res.id}")
                         .zIndex(if (isDragging) 1f else 0f)
                         .graphicsLayer {
                             if (isDragging) {
@@ -884,21 +1017,11 @@ fun StreetDetailScreen(
                                 scaleY = 1.02f
                             }
                         }
-                        .then(
-                            if (canReorder) {
-                                Modifier.pointerInput(res.id, canReorder) {
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = { handleDragStart(res.id) },
-                                        onDrag = { change, dragAmount ->
-                                            change.consume()
-                                            handleDragDelta(res.id, dragAmount.y)
-                                        },
-                                        onDragEnd = handleDragEnd,
-                                        onDragCancel = handleDragCancel
-                                    )
-                                }
-                            } else Modifier
-                        )
+                        .onGloballyPositioned { coords ->
+                            if (draggingId == null && coords.isAttached) {
+                                cardBoundsInRoot[res.id] = coords.boundsInRoot()
+                            }
+                        }
                         .border(borderWidth, borderColor, RoundedCornerShape(18.dp))
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -919,30 +1042,11 @@ fun StreetDetailScreen(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
                                             .size(48.dp)
+                                            .testTag("drag_handle_${res.id}")
                                             .clip(RoundedCornerShape(10.dp))
-                                            .pointerInput(res.id, canReorder) {
-                                                awaitEachGesture {
-                                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                                    down.consume()
-                                                    handleDragStart(res.id)
-                                                    try {
-                                                        while (true) {
-                                                            val event = awaitPointerEvent()
-                                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                                            if (!change.pressed) {
-                                                                change.consume()
-                                                                handleDragEnd()
-                                                                break
-                                                            }
-                                                            val deltaY = change.positionChange().y
-                                                            if (deltaY != 0f) {
-                                                                change.consume()
-                                                                handleDragDelta(res.id, deltaY)
-                                                            }
-                                                        }
-                                                    } catch (_: CancellationException) {
-                                                        handleDragCancel()
-                                                    }
+                                            .onGloballyPositioned { coords ->
+                                                if (draggingId == null && coords.isAttached) {
+                                                    handleBoundsInRoot[res.id] = coords.boundsInRoot()
                                                 }
                                             }
                                     ) {
@@ -1088,7 +1192,13 @@ fun StreetDetailScreen(
 
                         res.clientPhone?.takeIf { it.isNotBlank() }?.let { phone ->
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onGloballyPositioned { coords ->
+                                        if (draggingId == null && coords.isAttached) {
+                                            blockedBoundsInRoot["phone_${res.id}"] = coords.boundsInRoot()
+                                        }
+                                    },
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OutlinedButton(
@@ -1123,7 +1233,13 @@ fun StreetDetailScreen(
                         if (mode == AppMode.EDICAO) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onGloballyPositioned { coords ->
+                                        if (draggingId == null && coords.isAttached) {
+                                            blockedBoundsInRoot["actions_${res.id}"] = coords.boundsInRoot()
+                                        }
+                                    },
                                 horizontalArrangement = Arrangement.End
                             ) {
                                 Row(
@@ -1163,6 +1279,7 @@ fun StreetDetailScreen(
                     }
                 }
             }
+        }
         }
     }
 

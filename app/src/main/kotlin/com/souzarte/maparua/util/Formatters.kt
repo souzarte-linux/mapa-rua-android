@@ -326,3 +326,56 @@ fun applyResidenceOrder(residences: List<Residence>): List<Residence> {
             .thenBy { it.createdAt }
     )
 }
+
+data class DragSlot(
+    val id: String,
+    val listIndex: Int,
+    val offset: Int,
+    val size: Int
+)
+
+data class DragSwapResult(
+    val fromIndex: Int,
+    val toIndex: Int,
+    val offsetDelta: Float
+)
+
+/**
+ * Computes whether the dragged card has crossed a neighbor's midpoint and returns the
+ * target swap indices together with the height-compensated visual offset adjustment.
+ */
+fun computeDragSwap(
+    draggedId: String,
+    currentOrderIds: List<String>,
+    visibleSlots: List<DragSlot>,
+    draggingOffsetY: Float
+): DragSwapResult? {
+    val visibleIdSet = visibleSlots.map { it.id }.toSet()
+    val expectedOrder = currentOrderIds.filter { it in visibleIdSet }
+    if (visibleSlots.map { it.id } != expectedOrder) return null
+
+    val draggedSlot = visibleSlots.find { it.id == draggedId } ?: return null
+    val fromIndex = currentOrderIds.indexOf(draggedId)
+    if (fromIndex == -1) return null
+
+    val draggedCenterY = draggedSlot.offset + draggingOffsetY + draggedSlot.size / 2f
+    val targetSlot = visibleSlots.firstOrNull { slot ->
+        slot.id != draggedId && (
+            (draggingOffsetY > 0f && slot.listIndex > draggedSlot.listIndex &&
+                draggedCenterY > slot.offset + slot.size / 2f) ||
+            (draggingOffsetY < 0f && slot.listIndex < draggedSlot.listIndex &&
+                draggedCenterY < slot.offset + slot.size / 2f)
+        )
+    } ?: return null
+
+    val toIndex = currentOrderIds.indexOf(targetSlot.id)
+    if (toIndex == -1 || toIndex == fromIndex) return null
+
+    val newDraggedOffset = if (toIndex > fromIndex) {
+        targetSlot.offset + targetSlot.size - draggedSlot.size
+    } else {
+        targetSlot.offset
+    }
+    val offsetDelta = (draggedSlot.offset - newDraggedOffset).toFloat()
+    return DragSwapResult(fromIndex = fromIndex, toIndex = toIndex, offsetDelta = offsetDelta)
+}

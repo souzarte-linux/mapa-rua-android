@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.souzarte.maparua.data.StreetStore
 import com.souzarte.maparua.model.AppMode
 import com.souzarte.maparua.model.NavTab
+import com.souzarte.maparua.model.ResidenceSortOrder
 import com.souzarte.maparua.ui.components.NavigationShell
 import com.souzarte.maparua.ui.components.RoadTypeLegendModal
 import com.souzarte.maparua.ui.screens.LoginScreen
@@ -127,6 +128,7 @@ fun MapaDeRuasApp(store: StreetStore, darkTheme: Boolean) {
     var houseQuery by remember { mutableStateOf("") }
     var legendOpen by remember { mutableStateOf(false) }
     var pendingDeleteStreetId by remember { mutableStateOf<String?>(null) }
+    var streetSortOrders by remember { mutableStateOf<Map<String, ResidenceSortOrder>>(emptyMap()) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -326,6 +328,10 @@ fun MapaDeRuasApp(store: StreetStore, darkTheme: Boolean) {
                             },
                             onReorderResidences = { orderedIds ->
                                 store.reorderResidences(street.id, orderedIds)
+                            },
+                            initialSortOrder = streetSortOrders[street.id] ?: ResidenceSortOrder.CRESCENTE,
+                            onSortOrderChange = { nextOrder ->
+                                streetSortOrders = streetSortOrders + (street.id to nextOrder)
                             }
                         )
                     }
