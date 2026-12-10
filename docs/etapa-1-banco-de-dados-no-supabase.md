@@ -1,3 +1,5 @@
+> **Substituída:** o app usa a chave publicável e login por RPC; as coordenadas ficam em colunas de `residences`. Ver [posicao-das-residencias.md](posicao-das-residencias.md).
+
 # ETAPA 1: Banco de dados no Supabase
 
 ## Arquivos criados/alterados
